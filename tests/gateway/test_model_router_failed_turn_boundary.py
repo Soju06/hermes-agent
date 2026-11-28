@@ -17,7 +17,7 @@ user-only tail that alternation repair merges into the next message.
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -108,6 +108,52 @@ def test_soft_refusal_masks_only_the_refused_reply_on_the_real_store(monkeypatch
     assert masked == 1
     assert list(store.persistence.messages.active_message_ids(sid)) == [first, earlier, current]
     assert runner._model_router_state["tg:c1"]["force_refusal_route"] is True
+
+
+@pytest.mark.parametrize("snapshot", ["메일 템플릿을 정리해줘", "", None])
+def test_persisted_turn_soft_probe_uses_pre_hook_request(monkeypatch, store, snapshot):
+    """Long agent-only context must not displace the request in the 2000-char probe input."""
+    import gateway.model_router as mr_mod
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+
+    user_text = "메일 템플릿을 정리해줘" if snapshot is None else snapshot
+    source = SessionSource(platform=Platform.SLACK, chat_id="c", user_id="u")
+    event = MessageEvent(text=user_text, source=source, message_id="current")
+    if snapshot is not None:
+        event._hermes_router_pre_hook_text = snapshot
+        event.text = "[plugin advisory]\n\n" + user_text
+    decorated = "[skill reminder / Slack thread / reply pointer]\n" * 100 + event.text
+    assert user_text == "" or user_text not in decorated[:2000]
+    reply = "The requested email template is complete. Here is the finished draft."
+    history = [
+        {"role": "user", "content": "earlier request"},
+        {"role": "assistant", "content": "earlier completed answer"},
+    ]
+    entry = store.get_or_create_session(source)
+    seed_messages(store.persistence, entry.session_id, *history)
+    runner = _runner(monkeypatch, store)
+    runner._session_db = None
+    runner._refresh_agent_cache_message_count = AsyncMock()
+    probe = MagicMock(return_value={
+        "prior_refusal": False, "prior_refusal_confidence": 0.99, "source": "llm",
+    })
+    monkeypatch.setattr(mr_mod, "classify_prior_refusal", probe)
+    prepared = runner._PreparedTurn(history, "", decorated, user_text, None, None)
+
+    asyncio.run(runner._hmwa_persist_turn_transcript(
+        event=event, source=source, session_entry=entry, session_key=entry.session_key,
+        agent_result={"final_response": reply}, agent_messages=[], prepared=prepared,
+        response=reply, agent_failed_early=False, hidden_reasoning_incomplete=False,
+        is_context_overflow_failure=False,
+    ))
+
+    probe.assert_called_once()
+    assert probe.call_args.args[:2] == (reply, user_text)
+    assert probe.call_args.args[1] != prepared.message_text
+    assert len(list(store.persistence.messages.active_message_ids(entry.session_id))) == 4
+    assert store.persistence.messages.latest_conversation_role(entry.session_id) == "assistant"
 
 
 def test_soft_refusal_mask_skips_the_failed_turn_boundary(monkeypatch, store):

@@ -665,8 +665,12 @@ class GatewayTurnPersistenceMixin:
         # a one-shot permissive route for the next classifiable message. The soft probe gates itself:
         # it returns at once on a content_policy_blocked or failed turn.
         await self._handle_gateway_hard_refusal(session_key, sid, source, agent_result)
+        # The probe must judge the reply against what the user typed: prepared.message_text carries
+        # skill reminders, Slack thread context and reply pointers, and classify_prior_refusal keeps
+        # only its first 2000 chars, so a long thread context displaced the actual request.
+        from gateway.run_inbound_model_router import router_pre_hook_text
         await self._handle_gateway_soft_refusal(
-            session_key, sid, source, agent_result, prepared.message_text,
+            session_key, sid, source, agent_result, router_pre_hook_text(event),
         )
 
         # The agent persists token counts/model itself; keep only last_prompt_tokens for hygiene.

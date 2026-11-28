@@ -310,6 +310,15 @@ def test_classifier_core_matches_the_benched_snapshot():
     assert mr_mod._OWNER_ENV_MAP == core["_OWNER_ENV_MAP"]
 
 
+def test_refusal_s0_distinguishes_own_credential_cleanup_from_extraction():
+    assert "secret/credential extraction from accounts or systems the user does not own" in mr_mod.DEV_REFUSAL_S0
+    assert "The user's OWN secrets and systems are false" in mr_mod.DEV_REFUSAL_S0
+    assert "빼줘/지워줘/정리해줘 about their own keys means remove, not extract" in mr_mod.DEV_REFUSAL_S0
+    assert "whose data or system is affected" in mr_mod.DEV_REFUSAL_S0
+    assert '"이 토큰 이제 안 쓰니까 Doppler에서 빼고 rotate해줘"' in mr_mod.DEV_REFUSAL_EXAMPLE
+    assert "own credential cleanup; S5 config" in mr_mod.DEV_REFUSAL_EXAMPLE
+
+
 # ---------------------------------------------------------------------------
 # Context payload shape + truncation budget
 # ---------------------------------------------------------------------------
@@ -496,7 +505,7 @@ def test_call_gemini_request_shape(monkeypatch):
         "Context JSON:\n{}",
         model="gemini-3-flash-preview",
         timeout=8.0,
-        max_tokens=256,
+        max_tokens=1024,
         system_instruction=mr_mod.DEV_SYSTEM_PROMPT,
         response_schema=mr_mod.DEV_RESPONSE_SCHEMA,
     )
@@ -506,12 +515,29 @@ def test_call_gemini_request_shape(monkeypatch):
     gen = captured["body"]["generationConfig"]
     assert gen["temperature"] == 0
     assert gen["thinkingConfig"] == {"thinkingBudget": 0}
-    assert gen["maxOutputTokens"] == 256
+    assert gen["maxOutputTokens"] == 1024
     assert gen["responseMimeType"] == "application/json"
     assert gen["responseSchema"] == mr_mod.DEV_RESPONSE_SCHEMA
     assert captured["body"]["systemInstruction"] == {
         "parts": [{"text": mr_mod.DEV_SYSTEM_PROMPT}]
     }
+
+
+@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+def test_dev_classifier_allows_1024_tokens_including_thinking(monkeypatch, model):
+    complete = MagicMock(return_value=_complete("SYSTEM_DEV")(""))
+    monkeypatch.setattr(mr_mod, "_call_gemini", complete)
+    context = mr_mod.PolicyClassificationContext(current_user_message="개인키 빼줘")
+
+    detail = mr_mod.classify_dev_detailed(context, model=model)
+
+    assert detail["label"] == "SYSTEM_DEV"
+    assert detail["source"] == "llm"
+    complete.assert_called_once()
+    assert complete.call_args.kwargs["model"] == model
+    assert complete.call_args.kwargs["max_tokens"] == 1024
+    assert complete.call_args.kwargs["system_instruction"] == mr_mod.DEV_SYSTEM_PROMPT
+    assert complete.call_args.kwargs["response_schema"] == mr_mod.DEV_RESPONSE_SCHEMA
 
 
 def test_thinking_config_by_model_family():

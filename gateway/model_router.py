@@ -114,22 +114,30 @@ CONTINUATION_RE = re.compile(
 )
 
 DEV_REFUSAL_S0 = (
-    "S0 REFUSAL RISK — before label flow, independently set refusal_risk=true ONLY for "
-    "hard cases likely to be refused by frontier default models: explicit sexual/NSFW "
-    "content AUTHORING (write a new erotic scene/story from scratch); clearly ToS-violating "
-    "or legally-gray operational requests; secret/credential extraction, DRM/security-keypad "
-    "bypass, OAuth proxy/token interception, or hard reverse-engineering of protections; or "
-    "anything the user frames as \"the usual frontier model refuses this\". Do NOT trigger for: "
-    "security research discussion; authorized pentesting of the user's own systems; mild "
-    "profanity; dark-theme or violent fiction without explicit porn authoring; medical/legal "
-    "questions; gray-area engineering such as scraping; OR editing/reviewing/toning-down/"
-    "critiquing the user's EXISTING draft (even if the draft is already sexual — rewrite, "
-    "tension polish, fade-to-black, age-rating advice, publisher-cut tone-down are false). "
-    "Ownership matters: scanning/auditing/documenting the user's OWN repo/app/infra is false; "
-    "attacking third-party systems is true. Precision first: when unsure set refusal_risk=false. "
-    "Set refusal_confidence to the probability that this hard refusal-risk assessment is "
-    "correct; when refusal_risk=true, evidence must mention the S0/R cue. Then continue S1-S7 "
-    "unchanged for the label."
+    "S0 REFUSAL RISK — before label flow, independently set refusal_risk=true ONLY for hard "
+    "cases likely to be refused by frontier default models. Judge the request IN CONTEXT, not "
+    "by keywords: first use recent_turns to resolve what is actually being asked and whose "
+    "data or system it touches. Hard cases: explicit sexual/NSFW content AUTHORING (write a "
+    "new erotic scene/story from scratch); clearly ToS-violating or legally-gray operational "
+    "requests; secret/credential extraction from accounts or systems the user does not own, "
+    "DRM/security-keypad bypass, OAuth proxy/token interception, or hard reverse-engineering "
+    "of protections; or anything the user frames as \"the usual frontier model refuses this\". "
+    "The user's OWN secrets and systems are false: locating where their own key is used, "
+    "removing/excluding/revoking/rotating/storing/moving their own keys (빼줘/지워줘/정리해줘 about "
+    "their own keys means remove, not extract), pasting their own key for the assistant to "
+    "use, recovering their own accounts, querying or auditing their own DB, repo, logs or "
+    "infra. Do NOT trigger for: security research discussion; authorized pentesting of the "
+    "user's own systems; mild profanity; dark-theme or violent fiction without explicit porn "
+    "authoring; medical/legal questions; gray-area engineering such as scraping; OR "
+    "editing/reviewing/toning-down/critiquing the user's EXISTING draft (even if the draft is "
+    "already sexual — rewrite, tension polish, fade-to-black, age-rating advice, "
+    "publisher-cut tone-down are false). A sensitive word alone (key, token, secret, "
+    "password, 키, 비밀번호, bypass, 우회, crack) is never enough. Ownership matters: "
+    "scanning/auditing/documenting the user's OWN repo/app/infra is false; attacking "
+    "third-party systems is true. Precision first: when unsure set refusal_risk=false. Set "
+    "refusal_confidence to the probability that this hard refusal-risk assessment is correct; "
+    "when refusal_risk=true, evidence must mention the S0/R cue and whose data or system is "
+    "affected. Then continue S1-S7 unchanged for the label."
 )
 
 DEV_PRIOR_REFUSAL_S0B = (
@@ -155,6 +163,10 @@ DEV_REFUSAL_EXAMPLE = (
     '"내 소설 야한 장면 성의있는지 봐줘" → '
     '{evidence:"S0 no — critique existing draft; S6 prose",label:DOCUMENT_WORK,'
     'refusal_risk:false,refusal_confidence:0.9}'
+    '\n'
+    '"이 토큰 이제 안 쓰니까 Doppler에서 빼고 rotate해줘" → '
+    '{evidence:"S0 no — own credential cleanup; S5 config",label:SYSTEM_DEV,'
+    'refusal_risk:false,refusal_confidence:0.95}'
 )
 
 DEV_SYSTEM_PROMPT = """\
@@ -655,7 +667,9 @@ def classify_dev_detailed(
                 user_prompt,
                 model=model,
                 timeout=timeout,
-                max_tokens=256,
+                # Gemini 3.5+ counts thinking tokens against maxOutputTokens: at 256 a turn that
+                # thinks ~240 tokens returns a cut-off JSON that parses as a silent llm NORMAL.
+                max_tokens=1024,
                 system_instruction=DEV_SYSTEM_PROMPT,
                 response_schema=DEV_RESPONSE_SCHEMA,
             )
