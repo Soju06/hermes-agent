@@ -801,24 +801,6 @@ Bump `base_commit` only through the DECISIONS.md ADR-004 procedure (own-commit c
 - **v0.23.4-sync:** DONE-WITH-NOTES — rebuilt 2026-11-25 by cherry-pick onto v0.23.4; see `~/work/hermes/upstream-sync-20261125/reports/summary-empty-finish-reason.md` for relocations/seams.
 
 
-### 95. sync-20261125-test-seams
-- **branch:** `soju/patches/sync-20261125-test-seams`
-- **stacked-on:** `soju/patches/review-fork-checkpoint-warning` (2026-11-25 chronological tip stack; tip of the whole production stack)
-- **origin:** `local-author`
-- **upstream_pr:** _(none — generated fixtures and test seams for fork gates)_
-- **state:** `local-only`
-- **rationale:** ADR-004 rule 3: generated test fixtures that fork tool-schema, prompt or classifier changes invalidate are re-rendered once, at the tip of the stack, in a dated tip topic. This topic does that for the v0.23.4 stack and supersedes #93 `sync-20261030-test-seams`. It re-renders the prompt-surface snapshot with `scripts/ci/prompt_surface.py render` (tools and guidance of #1, #2, #38, #44, #83), regenerates the Discord conformance vectors for #4's box tables (other platforms and the oracle stamp stay as committed), renders the #34 classifier-core pin from `gateway/model_router.py` (carrying the S0/S0b refusal fields of #56 and #58), and baselines the three fork DEFAULT_CONFIG keys that upstream's docs-drift ratchet flags and no topic documents (`agent.gateway_turn_resume`, `agent.turn_resume_max` from #27, `delegation.default_route` from #34). No runtime code. Re-render it (and amend) whenever a topic below changes the prompt surface, the Discord renderer or the classifier core.
-- **2026-11-26 (cleanup step 7):** the prompt-surface fixtures are re-rendered once at the tip (notes_write after the #38 fix and the #53 deferral drop); vectors, classifier pin and docs-drift baseline needed no change.
-- **2026-11-26 (cleanup):** `7b34c597c5` drops the two #27 durable-turns keys (`agent.gateway_turn_resume`, `agent.turn_resume_max`) from the docs-drift baseline; `delegation.default_route` (#34) stays.
-- **commits:**
-  - `58fda671e1` test: re-render generated fixtures and re-seam upstream tests to fork gates (2026-11-25 sync)
-  - `0599960479` test(ci): drop the durable-turns keys from the docs-drift baseline (#27 retired)
-  - `6ec68871e4` test: re-render the prompt-surface fixtures at the tip after the 2026-11-26 cleanup
-- **touches:** `scripts/ci/docs_drift_baseline.json`, `tests/conformance/vectors/discord.json`, `tests/fixtures/prompt_surface/surfaces.json`, `tests/fixtures/prompt_surface/prompts/*.txt`, `tests/fixtures/prompt_surface/tools/*.json`, `tests/fixtures/skill_gate_classifier_core.json`
-- **v0.23.4-sync:** DONE-WITH-NOTES — created 2026-11-25; see `~/work/hermes/upstream-sync-20261125/reports/sync-20261125-test-seams.md` (renderer for the classifier pin: `~/work/hermes/upstream-sync-20261125/tools/render_classifier_core.py`).
-- **2026-11-26:** re-stacked onto #97 by `cherry-pick` of a9e3fe8fba (same patch-id, applied clean; backup `backup/topics-1126/soju/patches/sync-20261125-test-seams`). #96 and #97 change no prompt surface, Discord renderer, classifier core or config key, so no fixture was re-rendered (`~/work/hermes/hotfix-topics-20261126/REPORT.md`).
-
-
 ### 96. external-install-service-launcher
 - **branch:** `soju/patches/external-install-service-launcher`
 - **stacked-on:** _(none — independent topic rooted on base v0.23.4; touches no fork code)_
@@ -843,6 +825,39 @@ Bump `base_commit` only through the DECISIONS.md ADR-004 procedure (own-commit c
   - `0972e04039` fix(agent): detached review/curator forks are persistence-detached at construction, so the checkpoint warning skips them
 - **touches:** `agent/agent_init.py`, `agent/background_review.py`, `agent/conversation_compression.py`, `agent/conversation_compression_checkpoint.py`, `agent/ingest_curator.py`, `run_agent.py`, `tests/agent/test_pre_compress_checkpoint_contract.py`
 - **v0.23.4-sync:** DONE — created 2026-11-26 on the v0.23.4 tip stack (`~/work/hermes/hotfix-topics-20261126/REPORT.md`).
+
+
+### 98. router-refusal-precision
+- **branch:** `soju/patches/router-refusal-precision`
+- **stacked-on:** `soju/patches/review-fork-checkpoint-warning` (2026-11-25 chronological tip stack; inserted immediately below #95's generated fixtures)
+- **origin:** `local-author`
+- **upstream_pr:** none
+- **state:** `local-only`
+- **rationale:** The router treated own-key removal as credential extraction, Gemini thinking exhausted the 256-token JSON budget, and the turn-end soft-refusal probe classified decorated `prepared.message_text` whose first 2000 characters could omit the real request. Apply the measured S0 v2 and own-credential cleanup example byte-for-byte, raise the dev classifier output cap to 1024, and probe `router_pre_hook_text(event)` (the ingress snapshot before hook decoration). `~/benchmarks/router-classifier/2026-11-27/REPORT.md` §4.2/§5: eval set 237, A4 (gemini-3.5-flash-lite + v2 + 1024) real-traffic refusal FP 0 and owner case 0/10 (A0 6/10); G3 (gemini-3.8-flash + v2 + 1024) label accuracy 0.920. §4.4 records the classifier-core comment's required skill-gate 230+120 rerun: A4 acc 0.983/0.975, G3 0.961/0.958; inputs use the production builder and key masking, so these are arm comparisons, not a direct reproduction of the July release harness. §6/§7.3 explain the output truncation and soft-probe input fixes. Router model selection remains deployment config owned by the controller.
+- **commits:**
+  - `3687c5731f` fix(router): narrow refusal cues and probe the pre-hook request
+- **touches:** `gateway/model_router.py`, `gateway/run_turn_persistence.py`, `tests/gateway/test_model_router.py`, `tests/gateway/test_model_router_failed_turn_boundary.py`
+- **fixtures:** regenerated and amended only in #95 `sync-20261125-test-seams`, above this topic (ADR-004 rule 3).
+- **report:** `~/work/hermes/router-clf-g3-20261127/report.md` (2026-11-28).
+
+
+### 95. sync-20261125-test-seams
+- **branch:** `soju/patches/sync-20261125-test-seams`
+- **stacked-on:** `soju/patches/router-refusal-precision` (2026-11-25 chronological tip stack; tip of the whole production stack)
+- **origin:** `local-author`
+- **upstream_pr:** _(none — generated fixtures and test seams for fork gates)_
+- **state:** `local-only`
+- **rationale:** ADR-004 rule 3: generated test fixtures that fork tool-schema, prompt or classifier changes invalidate are re-rendered once, at the tip of the stack, in a dated tip topic. This topic does that for the v0.23.4 stack and supersedes #93 `sync-20261030-test-seams`. It re-renders the prompt-surface snapshot with `scripts/ci/prompt_surface.py render` (tools and guidance of #1, #2, #38, #44, #83), regenerates the Discord conformance vectors for #4's box tables (other platforms and the oracle stamp stay as committed), renders the #34 classifier-core pin from `gateway/model_router.py` (carrying the S0/S0b refusal fields of #56 and #58), and baselines the three fork DEFAULT_CONFIG keys that upstream's docs-drift ratchet flags and no topic documents (`agent.gateway_turn_resume`, `agent.turn_resume_max` from #27, `delegation.default_route` from #34). No runtime code. Re-render it (and amend) whenever a topic below changes the prompt surface, the Discord renderer or the classifier core.
+- **2026-11-26 (cleanup step 7):** the prompt-surface fixtures are re-rendered once at the tip (notes_write after the #38 fix and the #53 deferral drop); vectors, classifier pin and docs-drift baseline needed no change.
+- **2026-11-26 (cleanup):** `7b34c597c5` drops the two #27 durable-turns keys (`agent.gateway_turn_resume`, `agent.turn_resume_max`) from the docs-drift baseline; `delegation.default_route` (#34) stays.
+- **2026-11-28 (router precision):** re-stacked the three own commits onto #98 by cherry-pick, re-rendered the classifier-core pin and all nine prompt surfaces, and amended the last own commit per ADR-004 rule 3. Only the classifier pin changes relative to the previous production fixtures; prompt surfaces re-render byte-identically. The pin records the measured S0 v2 and the required 230+120 rerun in `~/benchmarks/router-classifier/2026-11-27/REPORT.md` §4.4. Old tip: `backup/router-clf-g3-20261127/sync-20261125-test-seams`; report: `~/work/hermes/router-clf-g3-20261127/report.md`.
+- **commits:**
+  - `d7dfd64d1c` test: re-render generated fixtures and re-seam upstream tests to fork gates (2026-11-25 sync)
+  - `1c14b214b5` test(ci): drop the durable-turns keys from the docs-drift baseline (#27 retired)
+  - `91b3f4d5b1` test: re-render tip fixtures after cleanup and router refusal precision
+- **touches:** `scripts/ci/docs_drift_baseline.json`, `tests/conformance/vectors/discord.json`, `tests/fixtures/prompt_surface/surfaces.json`, `tests/fixtures/prompt_surface/prompts/*.txt`, `tests/fixtures/prompt_surface/tools/*.json`, `tests/fixtures/skill_gate_classifier_core.json`
+- **v0.23.4-sync:** DONE-WITH-NOTES — created 2026-11-25; see `~/work/hermes/upstream-sync-20261125/reports/sync-20261125-test-seams.md` (renderer for the classifier pin: `~/work/hermes/upstream-sync-20261125/tools/render_classifier_core.py`).
+- **2026-11-26:** re-stacked onto #97 by `cherry-pick` of a9e3fe8fba (same patch-id, applied clean; backup `backup/topics-1126/soju/patches/sync-20261125-test-seams`). #96 and #97 change no prompt surface, Discord renderer, classifier core or config key, so no fixture was re-rendered (`~/work/hermes/hotfix-topics-20261126/REPORT.md`).
 
 
 ## Retired entries (numbers are never reused)
@@ -975,6 +990,7 @@ soju/patches/reasoning-route-wire
 soju/patches/todo-continuity-parity
 soju/patches/session-store-lock-offload
 soju/patches/review-fork-checkpoint-warning
+soju/patches/router-refusal-precision
 soju/patches/sync-20261125-test-seams (tip of the stack)
 ```
 
