@@ -100,11 +100,42 @@ def owned_store(monkeypatch, tmp_path):
                               path=tmp_path / 'state.db')
 
 
-def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_store, monkeypatch, capsys):
+def _serve_owner(monkeypatch, authority):
+    """``hermes sessions prune`` discovers a ready gateway whose socket is *authority*'s production dispatch."""
     from hermes_cli import gateway_client
     from hermes_cli import gateway_runtime
-    import persistence_assembly
     from hermes_cli.gateway_client import rpc_error
+
+    @asynccontextmanager
+    async def owner_socket(*_args, **_kwargs):
+        connection = _connection(authority, operator=True)
+
+        async def rpc(method, _timeout=None, **params):
+            frame = await connection.dispatch({'id': 1, 'method': method, 'params': params})
+            if 'error' in frame:
+                raise rpc_error(frame['error'])
+            return frame['result']
+        try:
+            yield SimpleNamespace(rpc=rpc)
+        finally:
+            await connection.close()
+
+    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint',
+                        lambda home, **_: gateway_runtime.GatewayDiscovery('ready', endpoint=object()))
+    monkeypatch.setattr(gateway_client, 'connect_gateway', owner_socket)
+
+
+def _prune_args(**overrides):
+    args = Namespace(sessions_action='prune', dry_run=False, yes=True, force=False, never_active=False,
+                     include_archived=False, include_pinned=False, ids_file=None,
+                     **{name: None for name in sessions_cmd._FILTER_ARGS})
+    for name, value in overrides.items():
+        setattr(args, name, value)
+    return args
+
+
+def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_store, monkeypatch, capsys):
+    import persistence_assembly
     store = owned_store
     holder = subprocess.Popen([sys.executable, '-c', _HOLDER, str(store.path)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -120,29 +151,10 @@ def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_st
         opened.append(False)
         return real_writer(*args, **kwargs)
 
-    @asynccontextmanager
-    async def owner_socket(*_args, **_kwargs):
-        connection = _connection(store.authority, operator=True)
-
-        async def rpc(method, _timeout=None, **params):
-            frame = await connection.dispatch({'id': 1, 'method': method, 'params': params})
-            if 'error' in frame:
-                raise rpc_error(frame['error'])
-            return frame['result']
-        try:
-            yield SimpleNamespace(rpc=rpc)
-        finally:
-            await connection.close()
-
-    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint',
-                        lambda home, **_: gateway_runtime.GatewayDiscovery('ready', endpoint=object()))
-    monkeypatch.setattr(gateway_client, 'connect_gateway', owner_socket)
+    _serve_owner(monkeypatch, store.authority)
     monkeypatch.setattr(persistence_assembly, 'open_persistence_reader', recording_reader)
     monkeypatch.setattr(persistence_assembly, 'open_persistence', recording_writer)
-    args = Namespace(sessions_action='prune', dry_run=False, yes=True, force=False, never_active=False,
-                     include_archived=False, include_pinned=False,
-                     **{name: None for name in sessions_cmd._FILTER_ARGS})
-    args.older_than = '90'
+    args = _prune_args(older_than='90')
     try:
         assert sessions_cmd.cmd_sessions(args) in (None, 0)
     finally:
@@ -173,3 +185,46 @@ async def test_owner_prune_is_local_operator_only(owned_store, grant):
         await connection.close()
     assert refused['error']['message'] == 'permission_denied', refused
     assert session_row(owned_store.handle, 'old-cli') is not None
+
+
+@pytest.mark.parametrize('path', ['owner', 'local'])
+def test_an_ids_file_fences_the_prune_on_both_dispatch_paths(owned_store, monkeypatch, tmp_path, capsys, path):
+    """`--ids-file` (the janitor's verified export): only listed ids that still match are deleted,
+    through the owner's ``session.prune`` and through the local prune alike."""
+    if path == 'owner':
+        _serve_owner(monkeypatch, owned_store.authority)
+    import argparse
+    from hermes_cli.subcommands.sessions import build_sessions_parser
+    ids_file = tmp_path / 'exported.ids'
+    ids_file.write_text('old-cli\n\nfresh-cli\n')  # old-cron is eligible but was never exported
+    parser = argparse.ArgumentParser()
+    build_sessions_parser(parser.add_subparsers(dest='command'), cmd_sessions=sessions_cmd.cmd_sessions)
+    args = parser.parse_args(['sessions', 'prune', '--older-than', '90', '--ids-file', str(ids_file), '--yes'])
+    assert args.func(args) in (None, 0)
+    assert 'Pruned 1 session(s).' in capsys.readouterr().out
+    handle = owned_store.handle
+    assert session_row(handle, 'old-cli') is None
+    assert session_row(handle, 'old-cron') is not None and session_row(handle, 'fresh-cli') is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('session_ids, deleted', [
+    ([], 0), (['old-cli', 'fresh-cli'], 1),
+    ('old-cli', None), ([''], None), ([7], None), ({'old-cli': 1}, None), ('oversized', None),
+])
+async def test_owner_prune_accepts_only_a_bounded_list_of_ids_as_its_fence(owned_store, session_ids, deleted):
+    if session_ids == 'oversized':
+        from persistence.housekeeping.maintenance import PRUNE_MAX_SESSION_IDS
+        session_ids = ['old-cli'] * (PRUNE_MAX_SESSION_IDS + 1)
+    connection = _connection(owned_store.authority, operator=True)
+    try:
+        frame = await connection.dispatch({'id': 1, 'method': 'session.prune', 'params': {'filters': {
+            'older_than_days': 90, 'archived': False, 'session_ids': session_ids}}})
+    finally:
+        await connection.close()
+    if deleted is None:
+        assert frame['error']['message'] == 'invalid_params', frame
+    else:
+        assert frame['result']['deleted'] == deleted, frame
+    assert (session_row(owned_store.handle, 'old-cli') is None) is bool(deleted)
+    assert session_row(owned_store.handle, 'old-cron') is not None

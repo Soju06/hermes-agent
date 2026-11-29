@@ -1,6 +1,6 @@
 """Contract cases for the guarded delete and prune verbs.
 
-Seeding uses public protocol operations only, and assertions check return values, refusals, and repository re-reads for ``persistence.conversation.sessions.SessionRepository.delete(refuse_guarded=, expected_display=)``, ``persistence.conversation.sessions.SessionRepository.delete_many(skip_guarded=)``, ``persistence.housekeeping.maintenance.SessionMaintenance.list_prune_candidates(whole_lineages=)``, ``persistence.housekeeping.maintenance.SessionMaintenance.prune_sessions(exclude_active_write_guards=)`` and ``PruneCriteria.lineage_tips_only``.
+Seeding uses public protocol operations only, and assertions check return values, refusals, and repository re-reads for ``persistence.conversation.sessions.SessionRepository.delete(refuse_guarded=, expected_display=)``, ``persistence.conversation.sessions.SessionRepository.delete_many(skip_guarded=)``, ``persistence.housekeeping.maintenance.SessionMaintenance.list_prune_candidates(whole_lineages=)``, ``persistence.housekeeping.maintenance.SessionMaintenance.prune_sessions(exclude_active_write_guards=)``, ``PruneCriteria.lineage_tips_only`` and ``PruneCriteria.session_ids``.
 """
 
 from __future__ import annotations
@@ -239,3 +239,59 @@ def test_lineage_tips_only_drops_compression_ended_rows(backend, scope_a):
     criteria = PruneCriteria(last_active_before=(datetime.now(UTC) + timedelta(minutes=5)).timestamp(), lineage_tips_only=True)
     assert [c.session_id for c in store_a.maintenance.list_prune_candidates(criteria=criteria)] == [tip]
     assert store_a.maintenance.count_prune_matches(criteria=criteria) == 1
+
+
+# ── PruneCriteria.session_ids (the id fence) ────────────────────────────────
+
+
+def _fenced(ids) -> PruneCriteria:
+    return PruneCriteria(last_active_before=_everything().last_active_before, archived=False, session_ids=ids)
+
+
+def test_an_id_fence_deletes_only_listed_rows_that_still_match(backend, scope_a):
+    """The janitor's export-then-prune race: a row outside the exported set that becomes eligible
+    in between is never deleted, and a listed row that stopped matching is kept."""
+    store_a = backend.open(scope_a)
+    listed, repinned, late = SessionId("gd-f-listed"), SessionId("gd-f-repinned"), SessionId("gd-f-late")
+    for sid in (listed, repinned, late):
+        _session(backend, scope_a, sid, ended="done")
+    assert store_a.sessions.set_archived(late, True)
+    exported = frozenset(str(c.session_id) for c in store_a.maintenance.list_prune_candidates(criteria=_fenced(None), whole_lineages=True))
+    assert exported == {listed, repinned}
+    # Between export and prune: the unexported row is unarchived, a listed row is pinned.
+    assert store_a.sessions.set_archived(late, False) and store_a.sessions.set_pinned(repinned, True)
+    assert store_a.maintenance.count_prune_matches(criteria=_fenced(exported)) == 1
+    assert store_a.maintenance.prune_sessions(criteria=_fenced(frozenset()), media_root=MEDIA_ROOT).count == 0
+    assert store_a.maintenance.prune_sessions(criteria=_fenced(exported), media_root=MEDIA_ROOT).deleted_ids == (listed,)
+    assert _alive(backend, scope_a, listed, repinned, late) == [False, True, True]
+    # The late row was eligible all along: only the fence kept it.
+    assert store_a.maintenance.prune_sessions(criteria=_fenced(None), media_root=MEDIA_ROOT).deleted_ids == (late,)
+
+
+@pytest.mark.parametrize("guard", ["open", "pinned", "archived", "continued_lineage", "write_guard", "ledger_work"])
+def test_an_id_fence_never_lifts_a_keep_rule(backend, scope_a, guard):
+    store_a = backend.open(scope_a)
+    kept, plain = SessionId("gd-k-kept"), SessionId("gd-k-plain")
+    _session(backend, scope_a, plain, ended="done")
+    if guard == "continued_lineage":  # the unlisted continuation keeps its listed ancestor
+        _session(backend, scope_a, kept, ended=END_REASON_COMPRESSION)
+        _session(backend, scope_a, SessionId("gd-k-tip"), parent=kept, ended="done")
+    elif guard == "ledger_work":
+        store_a.sessions.create(NewSession(kept, "cli"))
+        epoch = store_a.runtime.begin_epoch(instance_id="fence-test")
+        store_a.admissions.admit(epoch=epoch, principal_id="human", session_id=kept, request_id="req", payload={"input": "work"})
+        assert store_a.admissions.claim(epoch=epoch, session_id=kept) is not None
+        store_a.sessions.end(kept, "done")
+    else:
+        _session(backend, scope_a, kept, ended=None if guard == "open" else "done")
+    if guard == "pinned":
+        assert store_a.sessions.set_pinned(kept, True)
+    elif guard == "archived":
+        assert store_a.sessions.set_archived(kept, True)
+    elif guard == "write_guard":
+        require_capability(backend, "transactional_claims")
+        assert store_a.coordination.try_acquire_compression_lock(session_id=SessionId(str(kept)), holder="live", ttl_seconds=300.0)
+    fence = frozenset({str(kept), str(plain)})
+    outcome = store_a.maintenance.prune_sessions(criteria=_fenced(fence), exclude_active_write_guards=True, media_root=MEDIA_ROOT)
+    assert outcome.deleted_ids == (plain,)
+    assert _alive(backend, scope_a, kept) == [True]

@@ -614,6 +614,10 @@ hermes sessions prune --newer-than 5h --dry-run
 
 # Skip confirmation
 hermes sessions prune --older-than 30 --yes
+
+# Delete only sessions you listed (one id per line), e.g. the ones a
+# backup script just exported and verified
+hermes sessions prune --older-than 90 --ids-file exported-ids.txt --yes
 ```
 
 Time values (`--older-than`, `--newer-than`, `--before`, `--after`) accept a
@@ -638,6 +642,15 @@ session before asking for confirmation.
 
 Archived sessions are skipped by default; pass `--include-archived` to
 delete them too.
+
+`--ids-file PATH` is a fence, not a filter: prune considers only the ids
+listed in the file, and every other rule still applies (the filters, the
+90-day default of a bare prune, pins, archive, open sessions, whole
+compression lineages, busy sessions). The check runs inside the same write
+as the delete, also when the gateway applies it, so a listed session that
+stopped matching (for example one that was pinned or used again) is kept,
+and a session that is not listed is never deleted. An empty file deletes
+nothing.
 
 :::info
 Pruning only deletes **ended** sessions (sessions that have been explicitly ended or auto-reset). Active sessions are never pruned.

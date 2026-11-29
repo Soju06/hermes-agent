@@ -8,6 +8,7 @@ them over the ids ``prune_sessions`` and ``prune_empty_ghost_sessions`` return."
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 from dataclasses import asdict
@@ -141,25 +142,30 @@ _PRUNE_FILTER_NAMES = frozenset(name for name, _, _ in _PRUNE_FILTERS) | {"archi
 
 def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool = False,
                         lineage_tips_only: bool = False, include_open: bool = False,
-                        **filters) -> tuple[str, list]:
+                        session_ids: Optional[frozenset[str]] = None, **filters) -> tuple[str, list]:
     """Shared WHERE clause for bulk prune/archive selection (alias ``s``): ``_PRUNE_FILTERS``
     AND together, only ended sessions are ever candidates, ``archived`` is tri-state
     (None = both), ``*_like`` are case-insensitive substrings, the rest exact.
     ``lineage_tips_only`` (bulk archive) drops compression ancestors: they are archived with
     their tip, never on their own age, and the canonical Bot Chat (the idle sweep's exemption).
-    ``include_open`` lifts the ended guard for reversible archive only, never for prune/delete."""
+    ``include_open`` lifts the ended guard for reversible archive only, never for prune/delete.
+    ``session_ids`` (not None) AND-s an id fence into the same clause, so it narrows inside
+    whatever read or write transaction evaluates it; one JSON parameter, so no bound-variable cap."""
     unknown = set(filters) - _PRUNE_FILTER_NAMES
     if unknown:
         raise TypeError("SessionMaintenanceMixin._prune_filter_where() got an unexpected "
                         f"keyword argument {min(unknown)!r}")
     clauses = [] if include_open else ["s.ended_at IS NOT NULL"]
+    params: list = []
+    if session_ids is not None:
+        clauses.append("s.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(sorted(session_ids)))
     if lineage_tips_only:
         clauses.append("COALESCE(s.end_reason, '') <> 'compression'")
         # Bulk archive is housekeeping, like the idle sweep: it never retires the canonical Bot Chat (archiving
         # releases its name). Only a per-chat Archive may. Matched by title alone: compression moves the title
         # onto a visible continuation tip.
         clauses.append("COALESCE(s.title, '') <> 'Bot Chat'")
-    params: list = []
     for name, applies, build in _PRUNE_FILTERS:
         value = filters.get(name)
         if (value is not None) if applies == "notnone" else bool(value):

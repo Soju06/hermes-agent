@@ -125,4 +125,6 @@ def describe_filters(filters: dict[str, Any]) -> str:
         template.format(v=filters[key]) for key, _, template in _ARG_FILTERS
         if ((filters.get(key) is not None) if key.startswith(("min_", "max_")) else bool(filters.get(key)))
     ]
+    if (ids := filters.get("session_ids")) is not None:
+        parts.append(f"only the {len(ids)} listed id{'' if len(ids) == 1 else 's'}")
     return ", ".join(parts) if parts else "no filters (all ended sessions)"
