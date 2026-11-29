@@ -2,7 +2,7 @@
 
 Every verb is one transaction (the worktree and change-watcher probes are read-only). Composite chores are not verbs: ``session_retention``'s ``run_auto_prune_and_vacuum``, ``run_auto_archive`` and ``archive_sessions``, ``hermes_cli.session_export.assert_exports_safe`` and lineage adoption are helpers outside the store that call these verbs; the plugin hook, retired-media collection and transcript-file removal after a delete run in ``after_sessions_removed`` over the ids a verb returns.
 
-Prune selection: ``older_than_days`` becomes ``last_active_before = now - days * 86400`` unless the criteria set ``last_active_before`` or ``started_before``; a negative value is a ``ValueError``. Only ended rows match unless ``include_open``. Recency (``last_active``) is the freshest of ``last_activity_at`` and the newest stored message timestamp, and ``started_at`` only when the row has neither. ``last_active_before`` also requires an orphan-swept row (``end_reason == ORPHAN_REAP_END_REASON``) to have ended before the cutoff. ``*_like`` filters are case-insensitive substrings, ``provider`` is compared lower-cased, ``cwd_prefix`` is the exact cwd or a path below it, the message bounds read the stored ``message_count``, the token bounds input plus output tokens, the cost bounds the actual cost else the estimate else 0, the tool-call bounds the stored ``tool_call_count``; numeric bounds are inclusive and an empty text filter is unset. ``archived`` is tri-state. Pinned rows, and the unpinned continuations of a pinned segment, are excluded unless ``include_pinned``. ``lineage_tips_only`` drops compression-ended rows and rows titled :data:`~persistence.conversation.sessions.CANONICAL_BOT_CHAT_TITLE`.
+Prune selection: ``older_than_days`` becomes ``last_active_before = now - days * 86400`` unless the criteria set ``last_active_before`` or ``started_before``; a negative value is a ``ValueError``. Only ended rows match unless ``include_open``. Recency (``last_active``) is the freshest of ``last_activity_at`` and the newest stored message timestamp, and ``started_at`` only when the row has neither. ``last_active_before`` also requires an orphan-swept row (``end_reason == ORPHAN_REAP_END_REASON``) to have ended before the cutoff. ``*_like`` filters are case-insensitive substrings, ``provider`` is compared lower-cased, ``cwd_prefix`` is the exact cwd or a path below it, the message bounds read the stored ``message_count``, the token bounds input plus output tokens, the cost bounds the actual cost else the estimate else 0, the tool-call bounds the stored ``tool_call_count``; numeric bounds are inclusive and an empty text filter is unset. ``archived`` is tri-state. Pinned rows, and the unpinned continuations of a pinned segment, are excluded unless ``include_pinned``. ``lineage_tips_only`` drops compression-ended rows and rows titled :data:`~persistence.conversation.sessions.CANONICAL_BOT_CHAT_TITLE`. ``session_ids`` fences the selection to that id set: it is one more AND-ed predicate, evaluated in the same read or write as the rest, so it only narrows (an empty set selects nothing); with the whole-lineage rule a continuation outside the set counts as unselected, so its ancestors are kept.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ __all__ = [
     "IMPORT_MAX_TOTAL_MESSAGES",
     "ORPHAN_REAP_END_REASON",
     "PRUNE_FILTER_NAMES",
+    "PRUNE_MAX_SESSION_IDS",
     "SESSION_PROJECTION_FIELDS",
     "ExportedMessage",
     "ForeignImportResult",
@@ -58,8 +59,11 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
+    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only", "session_ids",
 })
+
+#: Most ids one ``PruneCriteria.session_ids`` fence carries over the wire (``session.prune``, ``--ids-file``).
+PRUNE_MAX_SESSION_IDS = 10_000
 
 #: Import payload limits.
 IMPORT_MAX_SESSIONS = 500
@@ -81,7 +85,7 @@ ExportedMessage = TranscriptRow
 
 @dataclass(frozen=True, slots=True)
 class PruneCriteria:
-    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it)."""
+    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it). ``session_ids`` (None: no fence) restricts every verb to those ids; any iterable of non-empty strings is stored as a frozenset."""
 
     last_active_before: Optional[float] = None
     last_active_after: Optional[float] = None
@@ -108,6 +112,17 @@ class PruneCriteria:
     include_pinned: bool = False
     lineage_tips_only: bool = False
     include_open: bool = False
+    session_ids: Optional[frozenset[str]] = None
+
+    def __post_init__(self) -> None:
+        if self.session_ids is None:
+            return
+        if isinstance(self.session_ids, (str, bytes)):
+            raise TypeError("PruneCriteria.session_ids must be a collection of ids, not one string")
+        ids = frozenset(self.session_ids)
+        if not all(isinstance(sid, str) and sid for sid in ids):
+            raise ValueError("PruneCriteria.session_ids must hold non-empty strings")
+        object.__setattr__(self, "session_ids", ids)
 
 
 @dataclass(frozen=True, slots=True)

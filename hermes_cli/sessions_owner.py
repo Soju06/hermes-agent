@@ -4,6 +4,8 @@ The one always-on gateway owns ``state.db``; a CLI rewriting it underneath is th
 the held-store refusal exists to stop. So when a ready owner serves this home, ``hermes sessions
 prune`` reads its preview from a read-only view and sends the selected filters to the owner
 (``session.prune``), which deletes through the same ``retire_prunable`` path housekeeping uses.
+An ``--ids-file`` fence travels inside those filters (``session_ids``), so the owner applies it in
+its own delete transaction.
 With no gateway, prune stays the local command it always was (holder scan, ``--force``).
 """
 from __future__ import annotations

@@ -17,7 +17,7 @@ from pathlib import Path
 from hermes_cli.cli_output import print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
-from persistence.housekeeping.maintenance import PruneCriteria
+from persistence.housekeeping.maintenance import PRUNE_MAX_SESSION_IDS, PruneCriteria
 
 
 def get_hermes_home():
@@ -82,6 +82,19 @@ def _prune_args(filters) -> tuple[dict, PruneCriteria]:
     criteria = dict(filters)
     bounds = {key: criteria.pop(key) for key in ("older_than_days", "source") if key in criteria}
     return bounds, PruneCriteria(**criteria)
+
+
+def _read_ids_file(path) -> list[str]:
+    """``prune --ids-file``: one session id per line (blank lines ignored), as the sorted wire list the
+    ``session_ids`` fence takes. Raises ``ValueError`` with the user-facing reason."""
+    try:
+        text = Path(path).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read --ids-file {path}: {exc}") from None
+    ids = sorted({line.strip() for line in text.splitlines()} - {""})
+    if len(ids) > PRUNE_MAX_SESSION_IDS:
+        raise ValueError(f"--ids-file lists {len(ids)} ids; one prune takes at most {PRUNE_MAX_SESSION_IDS}.")
+    return ids
 
 
 def _media_root() -> str:
@@ -814,7 +827,11 @@ def _note_pinned_skipped(store, filters, action):
 
 def _cmd_prune_or_archive(args, action, *, persistence=None):
     prune = action == "prune"
+    ids_file = getattr(args, "ids_file", None) if prune else None
     if prune and getattr(args, "never_active", False):
+        if ids_file is not None:
+            print("Error: --ids-file fences the ended-session prune; it does not combine with --never-active.")
+            return 1
         return _prune_never_active_keyed(persistence, args)
     from hermes_cli.session_filters import build_prune_filters, describe_filters, format_epoch
     # Bare `prune` keeps the historical "older than 90 days" default. ANY filter — including --source —
@@ -824,6 +841,9 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         args.older_than = "90"
     try:
         filters = build_prune_filters(args)
+        if ids_file is not None:
+            # A fence, not a filter: the 90-day default above and every keep rule still apply.
+            filters["session_ids"] = _read_ids_file(ids_file)
     except ValueError as e:
         print(f"Error: {e}")
         return 1

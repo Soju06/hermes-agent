@@ -290,6 +290,8 @@ class InMemoryMaintenance:
         for row in self._rows().values():
             if not c.include_open and (row["ended_at"] is None) != open_rows:
                 continue
+            if c.session_ids is not None and row["session_id"] not in c.session_ids:
+                continue
             record = self._record(row)
             last_active = self._recency(row)
             if (

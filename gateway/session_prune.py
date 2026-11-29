@@ -3,7 +3,8 @@
 The CLI computes the filters and shows the preview from a read-only view; the delete itself is
 this owner's write, through the same ``prune_sessions`` / ``retire_prunable`` path housekeeping
 uses (busy sessions and the logical owner of a retained reset child are skipped). A CLI writing
-the store under a live gateway would be a second writer, so it never does.
+the store under a live gateway would be a second writer, so it never does. ``filters.session_ids``
+(``--ids-file``) fences that delete to the listed ids inside the same write.
 """
 import asyncio
 from pathlib import Path
@@ -14,9 +15,14 @@ _SCALARS = (type(None), bool, int, float, str)
 
 
 def _filters(raw):
-    from persistence.housekeeping.maintenance import PRUNE_FILTER_NAMES
+    from persistence.housekeeping.maintenance import PRUNE_FILTER_NAMES, PRUNE_MAX_SESSION_IDS
     if (not isinstance(raw, dict) or set(raw) - (PRUNE_FILTER_NAMES | {'older_than_days'})
-            or not all(isinstance(value, _SCALARS) for value in raw.values())):
+            or not all(isinstance(value, _SCALARS) for key, value in raw.items() if key != 'session_ids')):
+        raise AuthorityRefusal('invalid_params')
+    # The id fence (`--ids-file`): a bounded list of ids; None is no fence, [] prunes nothing.
+    ids = raw.get('session_ids')
+    if ids is not None and (not isinstance(ids, list) or len(ids) > PRUNE_MAX_SESSION_IDS
+                            or not all(isinstance(sid, str) and sid for sid in ids)):
         raise AuthorityRefusal('invalid_params')
     return dict(raw)
 
