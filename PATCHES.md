@@ -814,6 +814,19 @@ Bump `base_commit` only through the DECISIONS.md ADR-004 procedure (own-commit c
 - **v0.23.4-sync:** DONE — created 2026-11-26 on v0.23.4 (`~/work/hermes/hotfix-topics-20261126/REPORT.md`).
 
 
+### 99. session-prune-id-fence
+- **branch:** `soju/patches/session-prune-id-fence`
+- **stacked-on:** _(none — independent topic rooted on base v0.23.4; no fork topic touches the prune selection, the `session.prune` RPC or the sessions CLI)_
+- **origin:** `local-author`
+- **upstream_pr:** none
+- **state:** `local-only`
+- **rationale:** The storage janitor's stage 4l exports sessions inactive for 90 days to the NAS, verifies the export, then prunes. The supported prune API took criteria only, so a session that became eligible between export and prune (an ordinary unarchive) was deleted without a backup; the port lane reproduced it on a copy (`~/work/claw-ops/janitor-4l-20261127/REPORT.md`). `PruneCriteria.session_ids` is an optional id fence: one more AND-ed predicate in the shared selection, so the SQLite delete evaluates it inside the same write transaction as the criteria and every keep rule (open, pinned, archived, whole-lineage retention, write guards, ledger work). It only narrows; an empty set deletes nothing. Carried through `session.prune` (`filters.session_ids`: a list of at most `PRUNE_MAX_SESSION_IDS` non-empty strings, else `invalid_params`), the owner client and `hermes sessions prune --ids-file PATH` on both dispatch paths. The janitor port that uses it is prepared separately as patch files (`~/work/claw-ops/prune-id-fence-20261127/REPORT.md`).
+- **commits:**
+  - `47ac8a1660` fix(sessions): an id fence for prune, so a verified export bounds what a prune may delete
+- **touches:** `persistence/housekeeping/maintenance.py`, `persistence/sqlite/housekeeping/maintenance.py`, `gateway/session_prune.py`, `hermes_cli/sessions_cmd.py`, `hermes_cli/sessions_owner.py`, `hermes_cli/session_filters.py`, `hermes_cli/subcommands/sessions.py`, `website/docs/user-guide/sessions.md`, `tests/contracts/_reference/housekeeping/maintenance.py`, `tests/contracts/conversation/test_guarded_delete_contract.py`, `tests/hermes_cli/test_sessions_prune_via_owner.py`
+- **v0.23.4-sync:** DONE — created 2026-11-29 on v0.23.4 (`~/work/claw-ops/prune-id-fence-20261127/REPORT.md`).
+
+
 ### 97. review-fork-checkpoint-warning
 - **branch:** `soju/patches/review-fork-checkpoint-warning`
 - **stacked-on:** `soju/patches/session-store-lock-offload` (2026-11-25 chronological tip stack; #90 and #94 re-rooted on base 2026-11-26)
@@ -974,6 +987,7 @@ soju/patches/aux-anthropic-mode-max-tokens
 soju/patches/slack-stale-reconnect-task
 soju/patches/summary-empty-finish-reason
 soju/patches/external-install-service-launcher
+soju/patches/session-prune-id-fence
 cleanup1126/assembly                  ← octopus of the parallel lane on base; root of the tip stack
 # sequential lane (chronological tip stack on cleanup1126/assembly, in this order; merge LAST, each contains the previous)
 soju/patches/conn-error-fail-fast
@@ -1031,6 +1045,10 @@ commit) or auto-merges WRONG — re-verify these after every rebuild:
 - `gateway/run_turn_hygiene.py` hygiene compression (was `gateway/run.py`) — event-loop-db-isolation's off-loop construction/binding must preserve upstream's compression commit fence.
 
 ## Sync History
+
+### 2026-11-29 — prune id fence carried as an independent topic (base unchanged)
+- **New:** #99 session-prune-id-fence (independent, on base): `PruneCriteria.session_ids`, `session.prune` `filters.session_ids`, `hermes sessions prune --ids-file`. The octopus merges it beside the tip stack; `cleanup1126/assembly` and the tip stack are unchanged (same as #96 on 2026-11-26). Production diff against fe06f4d4c7 = #99 only.
+- **Rollback:** tags `backup/idfence-1129/soju/production` (fe06f4d4c7), `backup/idfence-1129/soju/fork-policy` (adc70e675f). Record: `~/work/claw-ops/prune-id-fence-20261127/REPORT.md`.
 
 ### 2026-11-26 (later) — stack cleanup: merged topics, re-roots, retirements and owner fixes (base unchanged)
 - **Method:** plan `~/work/hermes/stack-cleanup-20261126/CLEANUP-PLAN.md`, record `apply/REPORT.md`. Every merge and re-root cherry-picks the members' own commits (never `git rebase`); every moved branch was tagged `backup/cleanup-1126/<name>` first. Gates: the restructure's production tree equals 08aca724ee byte for byte (`backup/cleanup-1126/step5-production`); the retirements touch only the retired topics' files (`backup/cleanup-1126/step6-production`).
